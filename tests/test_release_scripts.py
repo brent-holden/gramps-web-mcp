@@ -129,6 +129,8 @@ end
 """
     assert check_packaging.formula_source_errors(github, "0.6.0") == []
     assert check_packaging.formula_source_errors(pypi, "0.6.0") == []
+    without_version = pypi.replace('  version "0.6.0"\n', "")
+    assert check_packaging.formula_source_errors(without_version, "0.6.0") == []
 
 
 def test_formula_rejects_missing_sdist_filename(check_packaging):
@@ -230,21 +232,26 @@ def pypi_metadata(version: str, payload: bytes, *, sha: str | None = None) -> di
 
 
 def write_formula(
-    path: Path, *, version: str | None = None, url: str, sha: str
+    path: Path,
+    *,
+    version: str | None = None,
+    url: str,
+    sha: str,
+    include_version: bool = True,
 ) -> None:
     version = version or current_version()
+    version_line = f'  version "{version}"\n' if include_version else ""
     path.write_text(
         f"""class GrampsWebMcp < Formula
   url "{url}"
-  version "{version}"
-  sha256 "{sha}"
+{version_line}  sha256 "{sha}"
 end
 """,
         encoding="utf-8",
     )
 
 
-def test_refresh_formula_updates_url_version_and_sha(
+def test_refresh_formula_removes_version_and_updates_url_sha(
     refresh_formula, monkeypatch, tmp_path
 ):
     version = current_version()
@@ -274,12 +281,55 @@ def test_refresh_formula_updates_url_version_and_sha(
     )
     assert refresh_formula.main() == 0
     text = formula.read_text()
-    assert f'version "{version}"' in text
+    assert 'version "' not in text
     assert f"gramps_web_mcp-{version}.tar.gz" in text
     assert hashlib.sha256(payload).hexdigest() in text
 
 
 def test_refresh_formula_check_mode(refresh_formula, monkeypatch, tmp_path):
+    version = current_version()
+    payload = b"published sdist"
+    sha = hashlib.sha256(payload).hexdigest()
+    metadata = pypi_metadata(version, payload)
+    url = metadata["urls"][0]["url"]
+    formula = tmp_path / "gramps-web-mcp.rb"
+    write_formula(
+        formula, version=version, url=url, sha=sha, include_version=False
+    )
+    monkeypatch.setattr(
+        refresh_formula,
+        "fetch",
+        lambda *a, **k: json.dumps(metadata).encode()
+        if "pypi.org" in a[0]
+        else payload,
+    )
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "refresh-formula.py",
+            "--version",
+            version,
+            "--formula",
+            str(formula),
+            "--check",
+        ],
+    )
+    assert refresh_formula.main() == 0
+
+    write_formula(
+        formula,
+        version=version,
+        url=url,
+        sha="0" * 64,
+        include_version=False,
+    )
+    assert refresh_formula.main() == 1
+
+
+def test_refresh_formula_check_rejects_redundant_version(
+    refresh_formula, monkeypatch, tmp_path, capsys
+):
     version = current_version()
     payload = b"published sdist"
     sha = hashlib.sha256(payload).hexdigest()
@@ -306,10 +356,8 @@ def test_refresh_formula_check_mode(refresh_formula, monkeypatch, tmp_path):
             "--check",
         ],
     )
-    assert refresh_formula.main() == 0
-
-    write_formula(formula, version=version, url=url, sha="0" * 64)
     assert refresh_formula.main() == 1
+    assert "redundant" in capsys.readouterr().err
 
 
 def test_refresh_formula_rejects_sha_mismatch(
@@ -464,20 +512,13 @@ def rewrite_versioned_tree(
         rf'\g<1>{version}\g<2>',
     )
     formula = root / "Formula/gramps-web-mcp.rb"
-    replace(
-        formula,
-        r'^(\s*version\s+")[^"]+(")',
-        rf'\g<1>{version}\g<2>',
-    )
-    replace(
-        formula,
-        r'^(\s*url\s+")[^"]+(")',
-        rf'\g<1>{formula_url}\g<2>',
-    )
-    replace(
-        formula,
-        r'^(\s*sha256\s+")[^"]+(")',
-        rf'\g<1>{formula_sha}\g<2>',
+    formula.write_text(
+        "class GrampsWebMcp < Formula\n"
+        f'  url "{formula_url}"\n'
+        f'  version "{version}"\n'
+        f'  sha256 "{formula_sha}"\n'
+        "end\n",
+        encoding="utf-8",
     )
     for relative in (
         "deploy/nomad/gramps-mcp.nomad.hcl",
@@ -526,7 +567,7 @@ def test_bump_version_updates_all_files(bump_version, monkeypatch, tmp_path):
         tmp_path / "mcpb/manifest.json"
     ).read_text()
     formula = (tmp_path / "Formula/gramps-web-mcp.rb").read_text()
-    assert 'version "0.7.0"' in formula
+    assert 'version "' not in formula
     assert "archive/refs/tags/v0.7.0.tar.gz" in formula
     assert f'sha256 "{USABLE_SHA}"' in formula
     assert 'sha256 "' + "0" * 64 + '"' not in formula
@@ -558,7 +599,7 @@ def test_bump_version_transition_repoints_prebumped_pypi_formula(
     assert bump_version.main() == 0
 
     formula = (tmp_path / "Formula/gramps-web-mcp.rb").read_text()
-    assert f'version "{target}"' in formula
+    assert 'version "' not in formula
     assert f"archive/refs/tags/v{target}.tar.gz" in formula
     assert f"gramps_web_mcp-{target}.tar.gz" not in formula
     assert f'sha256 "{prebumped_sha}"' in formula
@@ -587,10 +628,10 @@ def test_bump_version_dry_run_writes_nothing(
 
 
 @pytest.mark.parametrize("url_form", ["github_tag", "pypi_sdist"])
-def test_bump_version_same_version_preserves_formula(
+def test_bump_version_same_version_removes_redundant_version(
     bump_version, monkeypatch, tmp_path, url_form
 ):
-    """A same-version rerun must keep either accepted formula URL form."""
+    """A same-version rerun keeps the URL form and drops the version line."""
     copy_versioned_tree(tmp_path)
     version = current_version()
     if url_form == "github_tag":
@@ -603,17 +644,17 @@ def test_bump_version_same_version_preserves_formula(
         formula_url=formula_url,
         formula_sha=USABLE_SHA,
     )
-    before = snapshot_versioned_tree(tmp_path)
     monkeypatch.setattr(
         sys, "argv", ["bump-version.py", version, "--root", str(tmp_path)]
     )
     assert bump_version.main() == 0
-    assert snapshot_versioned_tree(tmp_path) == before
-    # A second identical invocation must also be a no-op.
+    after = snapshot_versioned_tree(tmp_path)
+    assert 'version "' not in after["Formula/gramps-web-mcp.rb"]
+    assert formula_url in after["Formula/gramps-web-mcp.rb"]
+    assert f'sha256 "{USABLE_SHA}"' in after["Formula/gramps-web-mcp.rb"]
+    # A second identical invocation must be a no-op.
     assert bump_version.main() == 0
-    assert snapshot_versioned_tree(tmp_path) == before
-    assert formula_url in before["Formula/gramps-web-mcp.rb"]
-    assert f'sha256 "{USABLE_SHA}"' in before["Formula/gramps-web-mcp.rb"]
+    assert snapshot_versioned_tree(tmp_path) == after
 
 
 def test_bump_version_replaces_all_zero_sha(
