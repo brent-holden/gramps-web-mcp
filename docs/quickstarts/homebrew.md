@@ -136,13 +136,13 @@ brew upgrade brent-holden/gramps-web-mcp/gramps-web-mcp
 
 A plain `brew tap brent-holden/gramps-web-mcp` uses the published tap, and the
 install/upgrade commands work unchanged. On Homebrew versions with tap trust,
-run `brew trust brent-holden/gramps-web-mcp` once after tapping. Maintainers
-refresh the formula's PyPI URL, SHA, and Python resources during the release
-process; see
+run `brew trust brent-holden/gramps-web-mcp` once after tapping. Maintainers:
+release automation refreshes the tap from the verified PyPI sdist when tap
+credentials are configured; the in-repo formula remains the fallback source of
+truth. See
 [RELEASING.md](https://github.com/brent-holden/gramps-web-mcp/blob/main/RELEASING.md#5-homebrew-refresh-after-pypi-publish).
-The external tap-creation, publication, and verification steps are in
+The tap credential setup and verification steps are in
 [RELEASING.md §11](https://github.com/brent-holden/gramps-web-mcp/blob/main/RELEASING.md#11-homebrew-tap-naming-and-external-runbook).
-The in-repo formula remains the fallback source of truth.
 
 ## Next steps
 

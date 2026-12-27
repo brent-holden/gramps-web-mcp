@@ -98,10 +98,11 @@ brew untap brent-holden/gramps-web-mcp
 ```
 
 `--retap` performs the untap/tap replacement, but only after the formula is
-uninstalled. Maintainers: the external tap-creation, publication, and
+uninstalled. Maintainers: release automation refreshes the public tap from the
+verified PyPI sdist when tap credentials are configured; the in-repo formula
+remains the fallback source of truth. The tap credential setup and
 verification runbook is in
-[RELEASING.md §11](RELEASING.md#11-homebrew-tap-naming-and-external-runbook);
-the in-repo formula remains the fallback source of truth.
+[RELEASING.md §11](RELEASING.md#11-homebrew-tap-naming-and-external-runbook).
 
 ### 2. Configure credentials
 

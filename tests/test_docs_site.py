@@ -602,3 +602,66 @@ def test_homebrew_docs_cover_source_match_and_uninstall_first(
     assert (
         "--tap-url https://github.com/brent-holden/homebrew-gramps-web-mcp" in text
     )
+
+
+def normalized(text: str) -> str:
+    return " ".join(text.split())
+
+
+def test_homebrew_tap_automation_runbook_documents_credentials() -> None:
+    """The tap runbook must describe the real automation and credentials."""
+    releasing = (ROOT / "RELEASING.md").read_text(encoding="utf-8")
+    section = markdown_section(releasing, "## 11.", "## 12.")
+    for needle in (
+        "brent-holden/gramps-web-mcp",
+        "brent-holden/homebrew-gramps-web-mcp",
+        "HOMEBREW_TAP_APP_ID",
+        "HOMEBREW_TAP_APP_PRIVATE_KEY",
+        "HOMEBREW_TAP_TOKEN",
+        "Contents: Read and write",
+        "scripts/publish-homebrew-tap.sh",
+    ):
+        assert needle in section, f"RELEASING.md §11 missing {needle!r}"
+    assert "GITHUB_TOKEN" in section
+    assert "cannot write to another repository" in section
+    # The old runbook claimed the dedicated tap did not exist yet.
+    assert "until the dedicated tap exists" not in section
+    assert "dedicated tap does not exist" not in section
+
+
+def test_homebrew_publish_docs_distinguish_source_pr_from_tap() -> None:
+    """Merging the source formula PR is not what publishes the tap."""
+    releasing = (ROOT / "RELEASING.md").read_text(encoding="utf-8")
+
+    section5 = normalized(markdown_section(releasing, "## 5.", "## 6."))
+    assert "Merge that PR to publish the updated formula" not in section5
+    assert "merging it does not publish the tap" in section5
+    assert "re-running the release job repairs a stale tap" in section5
+    assert "even when the in-repo formula is already current" in section5
+
+    section10 = markdown_section(releasing, "## 10.", "## 11.")
+    assert "No source formula PR and no tap publish" in section10
+    assert "Tap credentials missing" in section10
+    assert "Tap push fails" in section10
+    assert "workflow_dispatch" in section10
+
+    section12 = normalized(markdown_section(releasing, "## 12.", "## 13."))
+    assert "merging the source refresh PR is not what publishes it" in section12
+    assert "confirm the tap matches the source" in section12
+
+    section14 = normalized(releasing[releasing.index("## 14.") :])
+    assert (
+        "tap publication is restricted to published, non-prerelease `release` events"
+        in section14
+    )
+    assert "dispatch and prerelease versions never update the tap" in section14
+
+
+@pytest.mark.parametrize("relative", ["README.md", "docs/quickstarts/homebrew.md"])
+def test_homebrew_docs_describe_tap_automation_and_fallback(
+    relative: str,
+) -> None:
+    text = normalized((ROOT / relative).read_text(encoding="utf-8"))
+    assert "release automation refreshes" in text
+    assert "when tap credentials are configured" in text
+    assert "the in-repo formula remains the fallback" in text

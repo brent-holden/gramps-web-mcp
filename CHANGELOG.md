@@ -6,6 +6,16 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Guarded Homebrew tap publication: the release `formula` job now publishes
+  the verified formula to `brent-holden/homebrew-gramps-web-mcp` on published,
+  non-prerelease releases when tap credentials are configured. It supports a
+  runtime-minted GitHub App installation token or a fine-grained PAT, warns
+  and leaves the tap untouched when credentials are absent, and repairs a
+  stale tap on re-runs. `workflow_dispatch` and prerelease versions never
+  publish to the tap.
+
 ## [0.8.0] - 2026-12-26
 
 ### Highlights
