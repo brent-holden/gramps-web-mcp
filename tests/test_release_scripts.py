@@ -1087,3 +1087,87 @@ def test_verify_homebrew_missing_option_values_exit_two(
     assert f"{option} requires a value" in result.stderr
     assert "Usage:" in result.stderr
     assert scenario.calls() == []
+
+
+# ---------------------------------------------------------------------------
+# Release-prep consistency: uv.lock and CHANGELOG
+# ---------------------------------------------------------------------------
+
+
+def test_uv_lock_project_version_matches_pyproject():
+    """`uv lock` is a separate release-prep step from bump-version.py."""
+    lock = tomllib.loads((ROOT / "uv.lock").read_text(encoding="utf-8"))
+    versions = [
+        package["version"]
+        for package in lock.get("package", [])
+        if package.get("name") == "gramps-web-mcp"
+    ]
+    assert versions == [current_version()]
+
+
+def changelog_section(version: str) -> str:
+    """Return the body of a dated CHANGELOG section for ``version``."""
+    text = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+    heading = re.search(
+        rf"^## \[{re.escape(version)}\] - \d{{4}}-\d{{2}}-\d{{2}}[ \t]*$",
+        text,
+        re.MULTILINE,
+    )
+    assert heading is not None, f"CHANGELOG.md has no dated [{version}] section"
+    start = heading.end()
+    following = re.search(r"^## \[", text[start:], re.MULTILINE)
+    end = start + following.start() if following else len(text)
+    return text[start:end]
+
+
+def test_changelog_has_unreleased_and_current_release_sections():
+    text = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+    unreleased = re.search(r"^## \[Unreleased\][ \t]*$", text, re.MULTILINE)
+    assert unreleased is not None
+    current = re.search(
+        rf"^## \[{re.escape(current_version())}\] - "
+        r"\d{4}-\d{2}-\d{2}[ \t]*$",
+        text,
+        re.MULTILINE,
+    )
+    assert current is not None
+    assert unreleased.start() < current.start()
+    assert changelog_section(current_version()).strip()
+
+
+def test_changelog_link_references_cover_current_release():
+    version = current_version()
+    text = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+    assert (
+        "[Unreleased]: https://github.com/brent-holden/gramps-web-mcp/"
+        f"compare/v{version}...HEAD"
+    ) in text
+    assert re.search(
+        rf"^\[{re.escape(version)}\]: "
+        r"https://github\.com/brent-holden/gramps-web-mcp/compare/"
+        rf"v\d+\.\d+\.\d+\.\.\.v{re.escape(version)}$",
+        text,
+        re.MULTILINE,
+    )
+
+
+@pytest.mark.parametrize(
+    "heading",
+    ("Distribution", "Compatibility", "Verification", "Known limitations"),
+)
+def test_changelog_current_release_has_required_sections(heading):
+    section = changelog_section(current_version())
+    assert re.search(rf"^### {re.escape(heading)}[ \t]*$", section, re.MULTILINE)
+
+
+@pytest.mark.parametrize(
+    "required",
+    (
+        "MCPB-SIGNING.txt",
+        "gramps-mcp-credentials rotate",
+        "unrecoverable",
+        "independent human security review",
+    ),
+)
+def test_changelog_current_release_has_required_warnings(required):
+    assert required in changelog_section(current_version())
