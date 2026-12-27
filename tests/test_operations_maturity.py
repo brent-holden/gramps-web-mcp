@@ -2,14 +2,18 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
+import re
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import anyio
 import pytest
+import yaml  # type: ignore[import-untyped]
 from mcp.server.mcpserver.exceptions import ToolError
 
 from gramps_mcp.compatibility import (
@@ -35,6 +39,29 @@ from gramps_mcp.write_safety import BatchRecorder
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = Path(__file__).parent / "fixtures"
+
+
+def _workflow_text(name: str) -> str:
+    return (ROOT / ".github" / "workflows" / name).read_text(encoding="utf-8")
+
+
+def _active_trigger_lines(text: str) -> list[str]:
+    return [
+        line.strip()
+        for line in text.splitlines()
+        if line.strip() and not line.strip().startswith("#")
+    ]
+
+
+def _uses_references(text: str) -> list[str]:
+    references: list[str] = []
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("- uses:"):
+            references.append(stripped[len("- uses:") :].strip())
+        elif stripped.startswith("uses:"):
+            references.append(stripped[len("uses:") :].strip())
+    return references
 
 
 class Recorder:
@@ -202,19 +229,27 @@ def test_performance_budget_gate_pass_fail_and_absent_fields(
     assert json.loads(result.stdout)["ok"] is False
 
 
-def test_inert_automation_and_dr_script() -> None:
-    dependabot = ROOT / ".github" / "dependabot.yml.disabled"
-    security = ROOT / ".github" / "workflows" / "security.yml.disabled"
-    benchmarks = ROOT / ".github" / "workflows" / "benchmarks.yml.disabled"
+def test_active_automation_and_dr_script() -> None:
+    dependabot = ROOT / ".github" / "dependabot.yml"
+    security = ROOT / ".github" / "workflows" / "security.yml"
+    benchmarks = ROOT / ".github" / "workflows" / "benchmarks.yml"
     for path in (dependabot, security, benchmarks):
         assert path.is_file(), path
+    for path in (
+        ROOT / ".github" / "dependabot.yml.disabled",
+        ROOT / ".github" / "workflows" / "security.yml.disabled",
+        ROOT / ".github" / "workflows" / "benchmarks.yml.disabled",
+    ):
+        assert not path.exists(), f"{path} should be activated"
+
     for path in (security, benchmarks):
         text = path.read_text(encoding="utf-8")
-        assert "workflow_dispatch" in text
-        assert not any(
-            line.lstrip().startswith("schedule:")
-            for line in text.splitlines()
-        )
+        assert "workflow_dispatch:" in text
+        triggers = _active_trigger_lines(text)
+        assert any(line.startswith("- cron:") for line in triggers)
+        assert not any(line.startswith("push:") for line in triggers)
+        assert not any(line.startswith("pull_request:") for line in triggers)
+
     result = subprocess.run(
         ["bash", "-n", str(ROOT / "scripts" / "dr-drill.sh")],
         capture_output=True,
@@ -640,32 +675,116 @@ def test_operational_budgets_cover_ws8_scenarios() -> None:
     assert operational_budget_names() == tuple(sorted(OPERATIONAL_BUDGETS))
 
 
-def test_inert_automation_has_no_active_schedule_triggers() -> None:
-    active_paths = (
-        ROOT / ".github" / "dependabot.yml",
-        ROOT / ".github" / "workflows" / "security.yml",
-        ROOT / ".github" / "workflows" / "benchmarks.yml",
+def test_security_workflow_is_active_pinned_and_read_only() -> None:
+    text = _workflow_text("security.yml")
+    assert 'cron: "0 7 * * 1"' in text
+    assert "permissions:\n  contents: read" in text
+    assert "secrets." not in text
+    assert "security-events:" not in text
+    for scanner in ("pip-audit", "osv-scanner", "trivy"):
+        assert scanner in text.lower()
+    assert "if: ${{ inputs.run_trivy_image == true }}" in text
+    assert "inputs.run_trivy_image == 'true'" not in text
+
+    references = _uses_references(text)
+    assert references
+    for reference in references:
+        assert re.match(
+            r"^[^@\s]+@[0-9a-f]{40}\s+#\s*v[0-9]",
+            reference,
+        ), reference
+
+
+def test_benchmark_workflow_uses_single_budget_gate() -> None:
+    text = _workflow_text("benchmarks.yml")
+    assert 'cron: "0 9 * * 0"' in text
+    assert "permissions:\n  contents: read" in text
+    assert "secrets." not in text
+    assert "python -m benchmarks" in text
+    assert "scripts/check-performance-budgets.py" in text
+    assert not any(
+        "--assert-budgets" in line
+        for line in _active_trigger_lines(text)
     )
-    for path in active_paths:
-        assert not path.exists(), f"{path} would be active in GitHub"
+    assert "inputs.profile || 'ci'" in text
+    assert "EXTRA=()" in text
+    assert 'if [ "${STRICT_LATENCY}" = "true" ]; then' in text
+    assert "EXTRA=(--include-latency --include-memory)" in text
+    assert text.count("--include-latency") == 1
+    assert text.count("--include-memory") == 1
+    assert "if: always()" in text
+    assert "if-no-files-found: ignore" in text
 
-    for name in ("security.yml.disabled", "benchmarks.yml.disabled"):
-        path = ROOT / ".github" / "workflows" / name
-        text = path.read_text(encoding="utf-8")
-        assert "workflow_dispatch:" in text
-        for line in text.splitlines():
-            stripped = line.strip()
-            if not stripped or stripped.startswith("#"):
-                continue
-            assert not stripped.startswith("schedule:")
-            assert not stripped.startswith("cron:")
-            assert not stripped.startswith("push:")
-            assert not stripped.startswith("pull_request:")
+    references = _uses_references(text)
+    assert references
+    for reference in references:
+        assert re.match(
+            r"^[^@\s]+@[0-9a-f]{40}\s+#\s*v[0-9]",
+            reference,
+        ), reference
 
-    dependabot = ROOT / ".github" / "dependabot.yml.disabled"
-    text = dependabot.read_text(encoding="utf-8")
+
+def test_benchmark_gate_injected_latency_regression(tmp_path: Path) -> None:
+    results = tmp_path / "latency-results.json"
+    harness = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "benchmarks",
+            "--profile",
+            "ci",
+            "--scenario",
+            "evidence",
+            "--latency-ms",
+            "500",
+            "--output",
+            str(results),
+        ],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=300,
+    )
+    assert harness.returncode == 0, harness.stdout + harness.stderr
+
+    script = ROOT / "scripts" / "check-performance-budgets.py"
+
+    def gate(*extra: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [sys.executable, str(script), str(results), "--json", *extra],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    default = gate()
+    assert default.returncode == 0, default.stdout + default.stderr
+    assert json.loads(default.stdout)["ok"] is True
+
+    strict = gate("--include-latency")
+    assert strict.returncode == 1
+    strict_summary = json.loads(strict.stdout)
+    assert strict_summary["ok"] is False
+    assert any(
+        "latency_p95_ms" in violation
+        for failure in strict_summary["failures"]
+        for violation in failure["violations"]
+    )
+
+
+def test_dependabot_activation_policy() -> None:
+    text = (ROOT / ".github" / "dependabot.yml").read_text(encoding="utf-8")
     assert "version: 2" in text
-    assert "package-ecosystem:" in text
+    assert 'package-ecosystem: "uv"' in text
+    assert 'package-ecosystem: "github-actions"' in text
+    assert 'package-ecosystem: "docker"' in text
+    assert 'package-ecosystem: "pip"' not in text
+    assert 'versioning-strategy: "lockfile-only"' in text
+    assert 'dependency-name: "python"' in text
+    assert 'versions: [">= 3.13"]' in text
+    assert "labels:" not in text
+    assert text.count('interval: "weekly"') == 3
 
 
 def test_dr_drill_script_has_required_phases() -> None:
@@ -688,3 +807,476 @@ def test_dr_drill_script_has_required_phases() -> None:
         check=False,
     )
     assert result.returncode == 0, result.stderr
+
+
+def _workflow_yaml(name: str) -> dict[str, Any]:
+    """Parse a workflow, normalizing PyYAML's YAML 1.1 ``on`` key."""
+    payload = yaml.safe_load(_workflow_text(name))
+    assert isinstance(payload, dict)
+    if True in payload:
+        payload["on"] = payload.pop(True)
+    return payload
+
+
+def _workflow_step_run(workflow_name: str, step_name: str) -> str:
+    workflow = _workflow_yaml(workflow_name)
+    for job in workflow["jobs"].values():
+        for step in job.get("steps", []):
+            if step.get("name") == step_name:
+                return str(step["run"])
+    raise AssertionError(f"step {step_name!r} not found in {workflow_name}")
+
+
+def _run_budget_gate(
+    results: Path, *extra: str
+) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [
+            sys.executable,
+            str(ROOT / "scripts" / "check-performance-budgets.py"),
+            str(results),
+            "--json",
+            *extra,
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def test_security_workflow_trigger_input_and_job_semantics() -> None:
+    workflow = _workflow_yaml("security.yml")
+    assert set(workflow["on"]) == {"workflow_dispatch", "schedule"}
+    assert workflow["on"]["schedule"] == [{"cron": "0 7 * * 1"}]
+    assert workflow["permissions"] == {"contents": "read"}
+
+    image_input = workflow["on"]["workflow_dispatch"]["inputs"][
+        "run_trivy_image"
+    ]
+    assert image_input["type"] == "boolean"
+    assert image_input["default"] is False
+    assert image_input["required"] is False
+
+    jobs = workflow["jobs"]
+    assert set(jobs) == {
+        "python-dependencies",
+        "osv-scanner",
+        "trivy-filesystem",
+        "trivy-image",
+    }
+    for job in jobs.values():
+        assert job["runs-on"] == "ubuntu-latest"
+        assert isinstance(job["timeout-minutes"], int)
+        assert job["timeout-minutes"] > 0
+    assert jobs["trivy-image"]["if"] == "${{ inputs.run_trivy_image == true }}"
+    for name in ("python-dependencies", "osv-scanner", "trivy-filesystem"):
+        assert "if" not in jobs[name]
+
+
+def test_security_workflow_scanner_step_configuration() -> None:
+    jobs = _workflow_yaml("security.yml")["jobs"]
+
+    def step_with(job_name: str, needle: str) -> dict[str, Any]:
+        for step in jobs[job_name]["steps"]:
+            if needle in str(step.get("uses", "")) or needle in str(
+                step.get("run", "")
+            ):
+                return step
+        raise AssertionError(f"{needle!r} not found in job {job_name!r}")
+
+    pip_audit = step_with("python-dependencies", "pip-audit --strict")
+    assert "pip-audit --strict --desc" in pip_audit["run"]
+
+    osv = step_with("osv-scanner", "google/osv-scanner-action/")
+    assert osv["with"]["scan-args"].split() == ["--recursive", "."]
+
+    trivy_fs = step_with("trivy-filesystem", "aquasecurity/trivy-action@")
+    assert trivy_fs["with"]["scan-type"] == "fs"
+    assert trivy_fs["with"]["scan-ref"] == "."
+    assert trivy_fs["with"]["severity"] == "CRITICAL,HIGH"
+    assert str(trivy_fs["with"]["exit-code"]) == "1"
+    assert trivy_fs["with"]["ignore-unfixed"] is True
+
+    trivy_image = step_with("trivy-image", "aquasecurity/trivy-action@")
+    assert trivy_image["with"]["image-ref"] == "gramps-mcp:security-scan"
+    build = step_with("trivy-image", "docker build")
+    assert "docker build -t gramps-mcp:security-scan ." in build["run"]
+
+
+def test_benchmark_workflow_input_env_and_artifact_semantics() -> None:
+    workflow = _workflow_yaml("benchmarks.yml")
+    assert set(workflow["on"]) == {"workflow_dispatch", "schedule"}
+    assert workflow["on"]["schedule"] == [{"cron": "0 9 * * 0"}]
+    assert workflow["permissions"] == {"contents": "read"}
+
+    inputs = workflow["on"]["workflow_dispatch"]["inputs"]
+    profile = inputs["profile"]
+    assert profile["type"] == "choice"
+    assert profile["default"] == "ci"
+    assert profile["options"] == ["ci", "medium", "large"]
+    assert profile["required"] is True
+    strict = inputs["strict_latency"]
+    assert strict["type"] == "boolean"
+    assert strict["default"] is False
+    assert strict["required"] is False
+
+    job = workflow["jobs"]["benchmark-budgets"]
+    assert job["timeout-minutes"] == 30
+    assert job["env"] == {
+        "PROFILE": "${{ inputs.profile || 'ci' }}",
+        "STRICT_LATENCY": "${{ inputs.strict_latency || false }}",
+    }
+    steps = job["steps"]
+    harness = next(
+        step
+        for step in steps
+        if "python -m benchmarks" in str(step.get("run", ""))
+    )
+    assert "--assert-budgets" not in harness["run"]
+    gate = next(
+        step
+        for step in steps
+        if "check-performance-budgets.py" in str(step.get("run", ""))
+    )
+    assert "--include-latency" in gate["run"]
+    assert "--include-memory" in gate["run"]
+    artifact = next(
+        step
+        for step in steps
+        if str(step.get("uses", "")).startswith("actions/upload-artifact@")
+    )
+    assert artifact["if"] == "always()"
+    assert artifact["with"]["path"] == "benchmark-results.json"
+    assert artifact["with"]["if-no-files-found"] == "ignore"
+
+
+def test_benchmark_workflow_shell_argument_semantics(tmp_path: Path) -> None:
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    call_log = tmp_path / "calls.log"
+    fake_python = fake_bin / "python"
+    fake_python.write_text(
+        "#!/usr/bin/env bash\n"
+        "printf '<%s>\\n' \"$@\" >> \"${CALL_LOG:?}\"\n",
+        encoding="utf-8",
+    )
+    fake_python.chmod(0o755)
+    env = os.environ.copy()
+    env["PATH"] = f"{fake_bin}{os.pathsep}{env['PATH']}"
+    env["CALL_LOG"] = str(call_log)
+    env.pop("PROFILE", None)
+    env.pop("STRICT_LATENCY", None)
+
+    def run_step(step_name: str, **extra: str) -> list[str]:
+        call_log.write_text("", encoding="utf-8")
+        step_env = env.copy()
+        step_env.update(extra)
+        result = subprocess.run(
+            [
+                "bash",
+                "-c",
+                _workflow_step_run("benchmarks.yml", step_name),
+            ],
+            cwd=tmp_path,
+            env=step_env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+        return call_log.read_text(encoding="utf-8").splitlines()
+
+    assert run_step("Run deterministic benchmark profile", PROFILE="ci") == [
+        "<-m>",
+        "<benchmarks>",
+        "<--profile>",
+        "<ci>",
+        "<--output>",
+        "<benchmark-results.json>",
+    ]
+    assert run_step("Enforce budget gate", STRICT_LATENCY="false") == [
+        "<scripts/check-performance-budgets.py>",
+        "<benchmark-results.json>",
+    ]
+    assert run_step("Enforce budget gate", STRICT_LATENCY="true") == [
+        "<scripts/check-performance-budgets.py>",
+        "<benchmark-results.json>",
+        "<--include-latency>",
+        "<--include-memory>",
+    ]
+
+
+def test_harness_assert_budgets_fails_on_injected_latency(
+    tmp_path: Path,
+) -> None:
+    """The removed workflow flag would fail on noisy latency; keep it out."""
+    results = tmp_path / "assert-budgets.json"
+    completed = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "benchmarks",
+            "--profile",
+            "ci",
+            "--scenario",
+            "evidence",
+            "--latency-ms",
+            "500",
+            "--assert-budgets",
+            "--output",
+            str(results),
+        ],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=300,
+    )
+    assert completed.returncode == 1
+    assert "p95_ms" in completed.stdout + completed.stderr
+    payload = json.loads(results.read_text(encoding="utf-8"))
+    assert payload["budget_failures"]
+    assert any(
+        "p95_ms" in failure for failure in payload["budget_failures"]
+    )
+
+
+def test_ci_profile_default_gate_integration(tmp_path: Path) -> None:
+    """The workflow's real command path passes without strict flags."""
+    results = tmp_path / "ci-results.json"
+    harness = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "benchmarks",
+            "--profile",
+            "ci",
+            "--output",
+            str(results),
+        ],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=600,
+    )
+    assert harness.returncode == 0, harness.stdout + harness.stderr
+    payload = json.loads(results.read_text(encoding="utf-8"))
+    assert len(payload["scenarios"]) >= 20
+    assert not payload.get("budget_failures")
+
+    gate = _run_budget_gate(results)
+    assert gate.returncode == 0, gate.stdout + gate.stderr
+    summary = json.loads(gate.stdout)
+    assert summary["ok"] is True
+    assert summary["include_latency"] is False
+    assert summary["include_memory"] is False
+    assert summary["checked"] == len(payload["scenarios"])
+
+
+def test_budget_gate_rejects_unreadable_and_malformed_results(
+    tmp_path: Path,
+) -> None:
+    missing = _run_budget_gate(tmp_path / "missing.json")
+    assert missing.returncode == 2
+    assert "Could not read" in missing.stderr
+
+    invalid = tmp_path / "invalid.json"
+    invalid.write_text("{not json", encoding="utf-8")
+    result = _run_budget_gate(invalid)
+    assert result.returncode == 2
+    assert "Could not read" in result.stderr
+
+    array = tmp_path / "array.json"
+    array.write_text("[]", encoding="utf-8")
+    result = _run_budget_gate(array)
+    assert result.returncode == 2
+    assert "must be a JSON object" in result.stderr
+
+    empty = tmp_path / "empty.json"
+    empty.write_text(
+        json.dumps({"run_identity": {"profile": "ci"}, "scenarios": []}),
+        encoding="utf-8",
+    )
+    result = _run_budget_gate(empty)
+    assert result.returncode == 2
+    assert "contain no scenarios" in result.stderr
+
+
+def test_budget_gate_profile_and_required_scenario_errors(
+    tmp_path: Path,
+) -> None:
+    results = tmp_path / "results.json"
+    results.write_text(json.dumps(_budget_result(1)), encoding="utf-8")
+
+    mismatch = _run_budget_gate(results, "--profile", "medium")
+    assert mismatch.returncode == 2
+    assert "profile mismatch" in mismatch.stderr
+
+    missing = _run_budget_gate(
+        results, "--require-scenarios", "evidence,missing"
+    )
+    assert missing.returncode == 2
+    assert "Missing required scenarios: missing" in missing.stderr
+
+
+def test_budget_gate_ignores_boolean_and_absent_metrics(
+    tmp_path: Path,
+) -> None:
+    payload = {
+        "run_identity": {"profile": "ci"},
+        "scenarios": [
+            {
+                "scenario": "boolean-metric",
+                "budget": {"max_http_requests": 0},
+                "metrics": {"http_requests": True},
+                "extra": {},
+            },
+            {
+                "scenario": "absent-metric",
+                "budget": {"max_http_requests": 0},
+                "metrics": {},
+                "extra": {},
+            },
+        ],
+    }
+    results = tmp_path / "results.json"
+    results.write_text(json.dumps(payload), encoding="utf-8")
+    result = _run_budget_gate(results)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert json.loads(result.stdout)["ok"] is True
+
+
+def test_budget_gate_derived_sql_and_warm_cache_checks(
+    tmp_path: Path,
+) -> None:
+    payload = {
+        "run_identity": {"profile": "ci"},
+        "scenarios": [
+            {
+                "scenario": "sql-per-doc",
+                "budget": {"max_sql_statements_per_document": 2.0},
+                "metrics": {"sql_statements": 10},
+                "extra": {"documents": 4},
+            },
+            {
+                "scenario": "zero-docs",
+                "budget": {"max_sql_statements_per_document": 1.0},
+                "metrics": {"sql_statements": 10},
+                "extra": {"documents": 0},
+            },
+            {
+                "scenario": "warm-cache",
+                "budget": {"min_cache_hit_ratio": 0.9},
+                "metrics": {"cache_hit_ratio": 0.1},
+                "extra": {"warm_cache_hit_ratio": 0.95},
+            },
+            {
+                "scenario": "cold-cache",
+                "budget": {"min_cache_hit_ratio": 0.9},
+                "metrics": {"cache_hit_ratio": 0.1},
+                "extra": {},
+            },
+        ],
+    }
+    results = tmp_path / "results.json"
+    results.write_text(json.dumps(payload), encoding="utf-8")
+    result = _run_budget_gate(results)
+    assert result.returncode == 1
+    summary = json.loads(result.stdout)
+    failures = {
+        failure["scenario"]: failure["violations"]
+        for failure in summary["failures"]
+    }
+    assert set(failures) == {"sql-per-doc", "cold-cache"}
+    assert any(
+        "sql_statements_per_document" in violation
+        for violation in failures["sql-per-doc"]
+    )
+    assert any(
+        "cache_hit_ratio" in violation
+        for violation in failures["cold-cache"]
+    )
+
+
+def test_budget_gate_missing_budget_block_fails(tmp_path: Path) -> None:
+    payload = {
+        "run_identity": {"profile": "ci"},
+        "scenarios": [{"scenario": "no-budget", "metrics": {}}],
+    }
+    results = tmp_path / "results.json"
+    results.write_text(json.dumps(payload), encoding="utf-8")
+    result = _run_budget_gate(results)
+    assert result.returncode == 1
+    summary = json.loads(result.stdout)
+    assert summary["failures"] == [
+        {"scenario": "no-budget", "violations": ["missing budget block"]}
+    ]
+
+
+def test_dependabot_yaml_policy_matches_docker_python_line() -> None:
+    payload = yaml.safe_load(
+        (ROOT / ".github" / "dependabot.yml").read_text(encoding="utf-8")
+    )
+    assert payload["version"] == 2
+    updates = {
+        entry["package-ecosystem"]: entry for entry in payload["updates"]
+    }
+    assert set(updates) == {"uv", "github-actions", "docker"}
+    for entry in updates.values():
+        assert entry["directory"] == "/"
+        assert entry["schedule"]["interval"] == "weekly"
+        assert "labels" not in entry
+        assert "insecure-external-code-execution" not in entry
+    assert updates["uv"]["versioning-strategy"] == "lockfile-only"
+    assert updates["uv"]["open-pull-requests-limit"] == 5
+    assert updates["github-actions"]["open-pull-requests-limit"] == 5
+    assert updates["docker"]["open-pull-requests-limit"] == 2
+
+    docker_ignore = updates["docker"]["ignore"]
+    python_ignore = next(
+        item
+        for item in docker_ignore
+        if item["dependency-name"] == "python"
+    )
+    assert python_ignore["versions"] == [">= 3.13"]
+
+    dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
+    match = re.search(
+        r"^FROM python:(\d+)\.(\d+)-slim", dockerfile, re.MULTILINE
+    )
+    assert match, dockerfile
+    base = (int(match.group(1)), int(match.group(2)))
+    assert base == (3, 12)
+    bound = re.fullmatch(r">=\s*(\d+)\.(\d+)", python_ignore["versions"][0])
+    assert bound, python_ignore["versions"][0]
+    assert base < (int(bound.group(1)), int(bound.group(2)))
+
+
+def test_pytest_security_baseline_and_no_osv_ignore() -> None:
+    project = tomllib.loads(
+        (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    )
+    dev_requirements = project["project"]["optional-dependencies"]["dev"]
+    pytest_requirement = next(
+        requirement
+        for requirement in dev_requirements
+        if requirement.startswith("pytest>=")
+    )
+    assert pytest_requirement == "pytest>=9.0.3,<10"
+
+    lock = tomllib.loads((ROOT / "uv.lock").read_text(encoding="utf-8"))
+    pytest_packages = [
+        package for package in lock["package"] if package["name"] == "pytest"
+    ]
+    assert len(pytest_packages) == 1
+    locked_version = pytest_packages[0]["version"]
+    version = tuple(int(part) for part in locked_version.split(".")[:3])
+    assert version >= (9, 0, 3)
+    assert locked_version != "8.4.2"
+
+    assert not list(ROOT.glob("osv-scanner*.toml"))
+
+
+def test_no_inert_automation_assets_remain() -> None:
+    assert not list((ROOT / ".github").rglob("*.disabled"))

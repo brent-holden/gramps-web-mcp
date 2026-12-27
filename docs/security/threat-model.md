@@ -5,11 +5,11 @@
 - Scope: the `gramps-mcp` server in `local`, `service`, and `per-user` identity
   modes, with stdio, static HTTP bearer, RFC 7662 introspection, and OIDC
   JWT/JWKS authentication. Tenant-scoped stores, notifications, credential
-  storage, inbound abuse controls, shared collaboration, and role-derived
-  audit access are in scope. Hosted deployment, external IdP provisioning,
-  and hosted WS8 operations (CI activation, dashboards, alert destinations)
-  are explicitly out of scope. WS2b per-tenant monitoring is in scope when
-  explicitly enabled.
+  storage, inbound abuse controls, shared collaboration, role-derived audit
+  access, and the scheduled/manual dependency, security, and benchmark CI
+  workflows are in scope. Hosted deployment, external IdP provisioning,
+  hosted dashboards, and alert destinations remain explicitly out of scope.
+  WS2b per-tenant monitoring is in scope when explicitly enabled.
 - **This document is not a public-deployment approval.** Independent human
   security review remains an external gate; see
   [Independent review gate](#14-independent-review-gate).
