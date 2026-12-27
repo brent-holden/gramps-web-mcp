@@ -1,9 +1,9 @@
 # Operations
 
 This guide covers the local operational surface of Gramps MCP: telemetry,
-metrics, dashboards, audit-log access, background tasks, and the inert
-automation templates. Hosted dashboards, alert destinations, and enabling
-CI schedules are explicit external steps.
+metrics, dashboards, audit-log access, background tasks, and the active CI
+automation. Hosted dashboards, alert destinations, and deployment remain
+explicit external steps.
 
 ## Telemetry
 
@@ -102,29 +102,41 @@ delivery loops emit `gramps_mcp.background.tasks` and
 emitted by the server lifespan. Background tasks are best-effort and never
 change write or polling behavior.
 
-## Inert automation
+## CI automation
 
-The following files are intentionally **inert** because of their `.disabled`
-suffix. GitHub does not read them, and no schedule is active:
+Three repository automations are active:
 
-- `.github/dependabot.yml.disabled`
-- `.github/workflows/security.yml.disabled`
-- `.github/workflows/benchmarks.yml.disabled`
+- `.github/dependabot.yml` — weekly `uv` lockfile-only updates, GitHub Actions
+  SHA-pin updates, and Docker base-image refreshes constrained to the Python
+  3.12 line (`python` `>= 3.13` is ignored; 3.12 patch/digest refreshes still
+  arrive).
+- `.github/workflows/security.yml` — pip-audit, OSV-Scanner, and Trivy
+  filesystem scanning on `workflow_dispatch` and Monday 07:00 UTC. The Trivy
+  image job is manual-only (`run_trivy_image=true`) and needs a Docker-capable
+  runner.
+- `.github/workflows/benchmarks.yml` — the scale harness and
+  `scripts/check-performance-budgets.py` on `workflow_dispatch` and Sunday
+  09:00 UTC.
 
-Activation is an explicit, user-approved external step:
+Both workflows use read-only `contents: read` tokens, require no secrets, and
+pin actions to full commit SHAs; Dependabot uses GitHub-native permissions.
+The benchmark workflow intentionally does **not**
+use `python -m benchmarks --assert-budgets`: that flag also enforces noisy
+latency, RSS, and throughput budgets. `scripts/check-performance-budgets.py` is
+the single gate; deterministic request/count budgets and cache-hit ratio always
+apply, while latency/throughput/RSS apply only when the `strict_latency` input
+is true (`--include-latency --include-memory`).
 
-```bash
-git mv .github/dependabot.yml.disabled .github/dependabot.yml
-git mv .github/workflows/security.yml.disabled .github/workflows/security.yml
-git mv .github/workflows/benchmarks.yml.disabled .github/workflows/benchmarks.yml
-```
+The OSV baseline was cleared by the development-only `pytest>=9.0.3,<10`
+requirement and a minimal `uv.lock` refresh; no scanner ignore is configured.
+Scheduled workflows become active only after the change reaches the default
+branch. Hosted dashboards, alert destinations, branch-protection changes, and
+Docker-based DR/image verification remain external.
 
-The security template runs pip-audit, OSV-Scanner, and Trivy (filesystem and
-optional image) on `workflow_dispatch` only. The benchmark template runs the
-scale harness and `scripts/check-performance-budgets.py` on
-`workflow_dispatch` only. Add a `schedule` only after reviewing the cost and
-alert routing. Hosted dashboards, alert destinations, and branch-protection
-changes are outside this repository's local automation.
+Rollback: revert the activation commit on the default branch, or remove the
+`schedule:` blocks to keep manual dispatch only. Renaming or removing the
+workflow files stops future runs; existing Dependabot PRs must be closed
+manually.
 
 ## Performance budget gate
 

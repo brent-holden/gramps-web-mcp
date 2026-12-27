@@ -67,7 +67,7 @@ Do not include real credentials or private family-tree data in a report.
 ## Operational security references
 
 - [Operations](../operations.md) — telemetry redaction, audit-log access,
-  and inert automation templates.
+  and active CI automation.
 - [Upgrades and compatibility](../upgrades.md) — schema versions and safe
   upgrade/rollback order.
 - [Disaster recovery](../disaster-recovery.md) — what to back up, restore

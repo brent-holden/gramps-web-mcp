@@ -1841,8 +1841,9 @@ python -m pip install -e '.[dev,docs]'
 ./scripts/check-docs.sh     # strict build, link/nav checks, secret scan
 ```
 
-The build is fully local and publishes nothing. `site/` is ignored; hosting
-and CI activation require an explicit maintainer decision.
+The build is fully local and publishes nothing. `site/` is ignored. CI is
+active for tests and scheduled security/benchmark checks; hosting and
+deployment remain explicit maintainer decisions.
 
 ## Security model
 

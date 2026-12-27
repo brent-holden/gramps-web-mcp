@@ -6,6 +6,21 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Operational-maturity CI activation: weekly Dependabot updates for the `uv`
+  lockfile, GitHub Actions SHA pins, and the Python 3.12 container base;
+  scheduled/manual pip-audit, OSV-Scanner, and Trivy security scans; and a
+  scheduled/manual benchmark workflow gated by
+  `scripts/check-performance-budgets.py` (latency/throughput/RSS enforced only
+  when `strict_latency` is true).
+
+### Changed
+
+- Development-only pytest requirement is now `>=9.0.3,<10` with a minimal
+  `uv.lock` refresh, clearing PYSEC-2026-1845 / CVE-2025-71176 without a
+  scanner ignore. Runtime dependencies are unchanged.
+
 ## [0.8.0] - 2026-12-26
 
 ### Highlights

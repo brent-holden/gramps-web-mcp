@@ -23,7 +23,7 @@ Issues = "https://github.com/brent-holden/gramps-web-mcp/issues"
 
 [project.optional-dependencies]
 dev = [
-  "pytest>=8,<9",
+  "pytest>=9.0.3,<10",
   "pytest-timeout>=2,<3",
   "hypothesis>=6,<7",
   "anyio>=4,<5",

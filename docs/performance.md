@@ -98,6 +98,11 @@ mode, semantic page size, embedding batch size, generator version, seed, and
 a hash of the resolved spec. Identity mismatches are reported and fail
 `--assert-budgets`; memory comparisons use `peak_rss_delta_mb`.
 
+`--assert-budgets` is a local/manual all-budget check: it also enforces p95,
+CPU, RSS/tracemalloc, throughput, and cache-ratio budgets, which are noisy on
+shared runners. The scheduled CI workflow therefore does not use it; it runs
+`scripts/check-performance-budgets.py` as the single gate.
+
 ## Metrics
 
 Per scenario the harness emits JSON with:
@@ -244,8 +249,11 @@ python scripts/check-performance-budgets.py results.json \
 
 The gate understands the harness's "absent means not asserted" budget
 encoding, can require a profile or named scenarios, and exits non-zero on
-violations. The inert `benchmarks.yml.disabled` template runs the same gate
-on `workflow_dispatch`; activating it is a user-approved external step.
+violations. The active `.github/workflows/benchmarks.yml` workflow runs this
+gate on `workflow_dispatch` and Sunday 09:00 UTC. It always enforces the
+deterministic request/count budgets and `min_cache_hit_ratio`; it adds
+`--include-latency --include-memory` only when the `strict_latency` input is
+true. The harness's `--assert-budgets` flag is intentionally not used.
 
 Operational (non-harness) targets live in
 `benchmarks/budgets.py::OPERATIONAL_BUDGETS`:

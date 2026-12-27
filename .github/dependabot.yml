@@ -1,0 +1,34 @@
+# Dependabot keeps the committed uv.lock, the SHA-pinned GitHub Actions, and
+# the container base image current through reviewed weekly update PRs.
+#
+# Policy notes:
+# - `uv` with `lockfile-only` refreshes uv.lock within the declared ranges in
+#   pyproject.toml; it never raises the project's deliberate minimum versions.
+# - Docker is constrained to the Python 3.12 line used by the Dockerfile.
+#   3.12 patch/digest refreshes are still proposed; a 3.13+ base upgrade stays
+#   a deliberate, human-reviewed change.
+# - Labels are intentionally omitted: the repository does not define them, so
+#   GitHub would ignore them.
+version: 2
+updates:
+  - package-ecosystem: "uv"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5
+    versioning-strategy: "lockfile-only"
+
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5
+
+  - package-ecosystem: "docker"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 2
+    ignore:
+      - dependency-name: "python"
+        versions: [">= 3.13"]

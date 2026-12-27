@@ -1,8 +1,9 @@
 # Upgrades and compatibility
 
 This document is the upgrade contract for the server, its local stores, the
-Gramps Web API, and the MCP SDK. It is local guidance; publishing a release or
-activating a CI matrix remains an external, user-approved step.
+Gramps Web API, and the MCP SDK. The compatibility/protocol matrix runs in
+`.github/workflows/test.yml` on pushes and pull requests; publishing a release
+remains an external, user-approved step.
 
 ## Compatibility policy
 
