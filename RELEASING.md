@@ -308,7 +308,14 @@ automates this for non-prerelease releases:
    writes `changed=true` to the job output.
 3. `brew fetch` validates the refreshed formula URL and SHA with Homebrew.
 4. If anything changed, the job opens a PR against `main` with the refreshed
-   formula. Merge that PR to publish the updated formula.
+   formula. That PR updates the in-repo source of truth; merging it does not
+   publish the tap.
+5. After Homebrew verification, the job publishes the same verified formula to
+   the `brent-holden/homebrew-gramps-web-mcp` tap when tap credentials are
+   configured. Publication is guarded to published, non-prerelease `release`
+   events with a final `X.Y.Z` version. Missing credentials produce a warning
+   and leave the tap untouched; re-running the release job repairs a stale tap
+   even when the in-repo formula is already current.
 
 If the sdist cannot be downloaded or verified, the formula job fails the
 release workflow. To run the same refresh manually:
@@ -480,7 +487,10 @@ Before publishing the GitHub release:
 | Build/`twine check` failure | No upload | Fix metadata/build and re-run. |
 | PyPI JSON/sdist unavailable | Formula fails after retries | Re-run after propagation, or refresh manually. Never substitute a locally built sdist SHA. |
 | Formula SHA mismatch | Formula job stops | Treat as a supply-chain incident; re-download and investigate. |
-| `brew fetch` fails after refresh | No formula PR | Check URL/SHA and stale Python resources; regenerate resources if dependencies changed. |
+| `brew fetch` fails after refresh | No source formula PR and no tap publish | Check URL/SHA and stale Python resources; regenerate resources if dependencies changed. |
+| Tap credentials missing | Warning on every attempted publish; source PR still opened when the source formula changed; tap not updated | Configure `HOMEBREW_TAP_APP_ID` + `HOMEBREW_TAP_APP_PRIVATE_KEY` or `HOMEBREW_TAP_TOKEN` (see §11). |
+| Tap push fails | Job fails after the source PR is opened; tap stays stale | Re-run the release event's `formula` job; it has no source-changed gate, so it repairs the tap even when the source formula is already current. |
+| `workflow_dispatch` or prerelease version | Tap publish skipped by the release/final-version guard | Re-run the published non-prerelease release event, or run `scripts/publish-homebrew-tap.sh` manually against a tap clone (see §11). |
 
 A PR created by `GITHUB_TOKEN` does not trigger normal PR workflows. Check out
 the formula PR locally and run `ruby -c`, `brew style`, `brew fetch`, and
@@ -488,72 +498,95 @@ ideally `brew install --build-from-source`/`brew test` before merging.
 
 ## 11. Homebrew tap naming and external runbook
 
-This repository is named `gramps-mcp`, not `homebrew-gramps-mcp`. A plain
-`brew tap brent-holden/gramps-web-mcp` would look for the latter, so until the
-dedicated tap exists, user-facing commands must use the explicit URL:
+The source repository is `brent-holden/gramps-web-mcp` and the public tap is
+`brent-holden/homebrew-gramps-web-mcp`. A plain
+`brew tap brent-holden/gramps-web-mcp` resolves to that tap, so no explicit URL
+is needed. `Formula/gramps-web-mcp.rb` stays in this repository as the source
+of truth and the fallback install path; the tap is a published copy, never an
+input to the release. The tap exists and has been verified for 0.7.0 and
+0.8.0. Release automation keeps it current once credentials are configured;
+see §5 for the guarded publish behavior and §14 for prerelease/dispatch
+limits.
+
+### Tap credential setup (authorization required)
+
+Creating repositories, installing GitHub Apps, and changing release
+credentials are outward-facing actions. They are intentionally not automated
+here and must not run without explicit maintainer authorization. The workflow
+supports either a GitHub App installation token (preferred) or a fine-grained
+PAT. The default `GITHUB_TOKEN` cannot write to another repository.
+
+Option A — GitHub App (recommended):
+
+1. Create/install a GitHub App owned by `brent-holden`, installed only on
+   `homebrew-gramps-web-mcp` with **Contents: Read and write**.
+2. Store the App ID as repository secret `HOMEBREW_TAP_APP_ID` and the App
+   private key as `HOMEBREW_TAP_APP_PRIVATE_KEY` in `gramps-web-mcp`.
+3. The release job mints a short-lived installation token at runtime with
+   `actions/create-github-app-token`, scoped to the tap repository. No
+   long-lived token is stored.
+
+Option B — fine-grained personal access token:
+
+1. Create a fine-grained PAT with resource owner `brent-holden`, repository
+   access limited to `homebrew-gramps-web-mcp`, and **Contents: Read and
+   write**. Set an expiry and rotate it before then.
+2. Store it as repository secret `HOMEBREW_TAP_TOKEN` in `gramps-web-mcp`.
+
+If both are configured, the App token is used; a failed App token mint fails
+the job rather than silently falling back to the PAT. If only one App value is
+present, the job warns and falls back to the PAT. With no credentials, the job
+warns on every attempted publish and leaves the tap untouched; the in-repo
+formula and its refresh PR remain the fallback.
+
+### Verify the tap on a clean Homebrew host
+
+Verify tap/fetch/install/test on a clean Homebrew host (preferred). If the
+host already has the checkout-backed tap, remove it first so the dedicated
+repository is exercised. `brew untap` refuses while the formula is installed,
+so uninstall first; do not proceed while the tap still points at the checkout:
 
 ```bash
-brew tap brent-holden/gramps-web-mcp https://github.com/brent-holden/gramps-web-mcp
+brew uninstall brent-holden/gramps-web-mcp/gramps-web-mcp  # if installed
+brew untap brent-holden/gramps-web-mcp
+./scripts/verify-homebrew.sh \
+  --trust \
+  --tap-url https://github.com/brent-holden/homebrew-gramps-web-mcp
 ```
 
-`Formula/gramps-web-mcp.rb` stays in this repository as the source of truth
-and the fallback install path. On a Homebrew host, verify it end to end with
-`./scripts/verify-homebrew.sh` (see §5).
+The wrapper compares the existing tap source with `--tap-url` and fails on a
+mismatch, so a checkout tap cannot produce a false pass. `--retap` performs the
+untap/tap replacement, but only after the formula is uninstalled. `--trust`
+runs `brew trust --formula` before fetching, which Homebrew requires once for
+third-party taps on versions that enforce tap trust.
 
-### External tap runbook (authorization required)
+### Manual backfill and post-setup verification
 
-Creating a public repository, publishing the formula, and changing release
-credentials are outward-facing actions. They are intentionally not automated
-here and must not run without explicit maintainer authorization.
+`workflow_dispatch` never publishes to the tap. To backfill outside a release,
+re-run the original published release event's `formula` job (preferred), or run
+the publish script against a local tap clone. The script compares versions
+with `sort -V`: a tap version that sorts newer than the release (including a
+prerelease-looking version) is left untouched, and identical content is a
+no-op:
 
-1. Create `brent-holden/homebrew-gramps-web-mcp` and publish the formula. The
-   formula must live at `Formula/gramps-web-mcp.rb` in the tap:
+```bash
+git clone https://github.com/brent-holden/homebrew-gramps-web-mcp.git
+scripts/publish-homebrew-tap.sh \
+  --tap-dir homebrew-gramps-web-mcp \
+  --formula Formula/gramps-web-mcp.rb \
+  --version X.Y.Z
+```
 
-   ```bash
-   gh repo create brent-holden/homebrew-gramps-web-mcp --public \
-     --description "Homebrew tap for the Gramps MCP server"
-   git clone https://github.com/brent-holden/homebrew-gramps-web-mcp.git
-   mkdir -p homebrew-gramps-mcp/Formula
-   cp Formula/gramps-web-mcp.rb homebrew-gramps-mcp/Formula/
-   git -C homebrew-gramps-mcp add Formula/gramps-web-mcp.rb
-   git -C homebrew-gramps-mcp commit -m "Add gramps-web-mcp formula"
-   git -C homebrew-gramps-mcp push
-   ```
+After the next non-prerelease release with credentials configured, confirm the
+`formula` job log shows the tap push. Once the source refresh PR is merged,
+confirm the tap blob SHA equals the source formula blob SHA:
 
-2. Verify tap/fetch/install/test on a clean Homebrew host (preferred). If the
-   host already has the checkout-backed tap, remove it first so the dedicated
-   repository is exercised. `brew untap` refuses while the formula is
-   installed, so uninstall first; do not proceed while the tap still points
-   at the checkout:
-
-   ```bash
-   brew uninstall brent-holden/gramps-web-mcp/gramps-web-mcp  # if installed
-   brew untap brent-holden/gramps-web-mcp
-   ./scripts/verify-homebrew.sh \
-     --trust \
-     --tap-url https://github.com/brent-holden/homebrew-gramps-web-mcp
-   ```
-
-   The wrapper compares the existing tap source with `--tap-url` and fails on
-   a mismatch, so a checkout tap cannot produce a false pass. `--retap`
-   performs the untap/tap replacement, but only after the formula is
-   uninstalled. `--trust` runs `brew trust --formula` before fetching, which
-   Homebrew requires once for third-party taps on versions that enforce tap
-   trust. Once the tap exists, the shorter
-   `brew tap brent-holden/gramps-web-mcp` works without an explicit URL.
-
-3. Update the release `formula` job to push the refreshed formula to the tap
-   after the in-repo refresh PR is merged (or in place of opening it),
-   authenticated at job runtime with a GitHub App installation token minted
-   from App ID/private-key secrets (for example
-   `actions/create-github-app-token`), or with a fine-grained
-   cross-repository PAT stored as a repository secret. The default
-   `GITHUB_TOKEN` cannot write to another repository. Keep the in-repo
-   formula and its refresh PR as the fallback; the tap is a published copy,
-   not the source of truth.
-
-Until those steps are authorized and completed, the in-repo formula remains
-authoritative and the explicit-URL tap above is the supported install path.
+```bash
+git fetch origin
+git -C homebrew-gramps-web-mcp fetch origin
+test "$(git rev-parse origin/main:Formula/gramps-web-mcp.rb)" \
+  = "$(git -C homebrew-gramps-web-mcp rev-parse origin/main:Formula/gramps-web-mcp.rb)"
+```
 
 ## 12. Post-release verification
 
@@ -584,14 +617,21 @@ python scripts/smoke-stdio.py --expect read -- uv run --directory /tmp/mcpb-smok
 HOME=/tmp/mcpb-verify-home uv run --directory /tmp/mcpb-smoke \
   gramps-mcp-doctor --first-run
 
-# Homebrew, after the formula refresh PR merges. The wrapper runs the same
-# tap/fetch/install/test sequence; use --tap-url for the dedicated tap once
-# it is published (see §11).
-./scripts/verify-homebrew.sh
+# Homebrew: the release job publishes the verified formula to the tap after
+# verification; merging the source refresh PR is not what publishes it. The
+# wrapper runs the same tap/fetch/install/test sequence against the tap.
+./scripts/verify-homebrew.sh \
+  --trust \
+  --tap-url https://github.com/brent-holden/homebrew-gramps-web-mcp
 # Or the individual commands:
 brew fetch --formula brent-holden/gramps-web-mcp/gramps-web-mcp
 brew install --build-from-source brent-holden/gramps-web-mcp/gramps-web-mcp
 brew test brent-holden/gramps-web-mcp/gramps-web-mcp
+# After the source refresh PR merges, confirm the tap matches the source:
+git fetch origin
+git -C /path/to/homebrew-gramps-web-mcp fetch origin
+test "$(git rev-parse origin/main:Formula/gramps-web-mcp.rb)" \
+  = "$(git -C /path/to/homebrew-gramps-web-mcp rev-parse origin/main:Formula/gramps-web-mcp.rb)"
 ```
 
 For Claude Desktop, install the `.mcpb`, leave writes/admin disabled, and
@@ -612,8 +652,15 @@ untrusted on another OS.
   restored tags with `scripts/verify-container-manifest.sh`.
 - **GitHub release/MCPB:** mark the release draft/prerelease or add a warning;
   replace bad assets and update `MCPB-SIGNING.txt` and the notes.
-- **Homebrew:** revert the formula refresh PR. If the PyPI release is yanked,
-  the formula must not remain pointed at it.
+- **Homebrew:** revert the tap commit in
+  `brent-holden/homebrew-gramps-web-mcp` (or push the previous formula) and
+  cut a fixed patch release; the in-repo formula is unaffected. To disable
+  automation and restore warning-only behavior, delete the relevant repository
+  secrets (`HOMEBREW_TAP_APP_ID`/`HOMEBREW_TAP_APP_PRIVATE_KEY` or
+  `HOMEBREW_TAP_TOKEN`). Uninstalling the App or revoking the PAT while its
+  secret remains configured leaves the job failing in the auth path; uninstall
+  the App only as additional cleanup after removing its secrets. If the PyPI
+  release is yanked, the formula must not remain pointed at it.
 - **Nix/source/Hermes:** fix forward with a patch tag; Hermes can reinstall a
   previous tag with `GRAMPS_MCP_REF=vX.Y.Z`.
 
@@ -623,4 +670,8 @@ Use PEP 440 versions and matching tags: `0.7.0rc1` / `v0.7.0rc1`. The release
 workflow derives GHCR tags from the verified `pyproject.toml` version, so
 prereleases get `0.7.0rc1` and `v0.7.0rc1` without moving `latest`. The
 formula job is skipped for prereleases; run the Homebrew refresh when the
-final release publishes.
+final release publishes. The formula job may also run on `workflow_dispatch`
+for PyPI/source-formula work, but tap publication is restricted to published,
+non-prerelease `release` events whose version is a final `X.Y.Z`; dispatch and
+prerelease versions never update the tap. Backfill the tap by re-running the
+release event's `formula` job or `scripts/publish-homebrew-tap.sh` (see §11).

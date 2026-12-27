@@ -1287,15 +1287,231 @@ def test_ghcr_smoke_verifies_single_digest_for_all_release_tags(release: str):
     assert 'if [[ "$verified" != true ]]' in smoke
 
 
-def test_release_has_no_cross_repository_tap_push(release: str):
-    """WS16 external tap publication must stay out of the release workflow."""
-    assert "homebrew-gramps-mcp" not in release
-    assert "create-github-app-token" not in release
+def test_release_publishes_verified_formula_to_dedicated_tap(release: str):
+    """The formula job publishes the verified formula to the dedicated tap."""
+    assert "homebrew-gramps-web-mcp" in release
+    assert "scripts/publish-homebrew-tap.sh" in release
+    assert "create-github-app-token" in release
     formula = job_block(release, "formula")
-    pushes = [
-        line.strip() for line in formula.splitlines() if "git push" in line
-    ]
-    assert pushes == [
-        'git push --force-with-lease --set-upstream origin "$branch"'
-    ]
-    assert "homebrew" not in " ".join(pushes).lower()
+    checkout = step_block(formula, "Check out Homebrew tap")
+    publish = step_block(formula, "Publish formula to Homebrew tap")
+    for step in (checkout, publish):
+        assert "steps.app-token.outcome == 'success'" in step
+        assert "steps.tap-auth.outputs.method == 'pat'" in step
+    assert "steps.tap-checkout.outcome == 'success'" in publish
+
+
+# ---------------------------------------------------------------------------
+# Homebrew tap publication
+# ---------------------------------------------------------------------------
+
+TAP_GUARD_STEP = "Guard tap publication to final release events"
+TAP_AUTH_STEP = "Resolve Homebrew tap credentials"
+TAP_APP_TOKEN_STEP = "Mint Homebrew tap App token"
+TAP_CHECKOUT_STEP = "Check out Homebrew tap"
+TAP_PUBLISH_STEP = "Publish formula to Homebrew tap"
+TAP_STEPS = (
+    TAP_GUARD_STEP,
+    TAP_AUTH_STEP,
+    TAP_APP_TOKEN_STEP,
+    TAP_CHECKOUT_STEP,
+    TAP_PUBLISH_STEP,
+)
+
+
+def run_step_shell(
+    step: str, tmp_path: Path, env_extra: dict[str, str]
+) -> tuple[subprocess.CompletedProcess[str], dict[str, str]]:
+    """Execute a workflow step's `run` block with a temporary GITHUB_OUTPUT."""
+    match = re.search(
+        r"^        run: \|\n(.*?)(?=^        \S|\Z)", step, re.MULTILINE | re.DOTALL
+    )
+    assert match is not None, "step has no run block"
+    script = tmp_path / "step-run.sh"
+    script.write_text(textwrap.dedent(match.group(1)), encoding="utf-8")
+    github_output = tmp_path / "github-output.txt"
+    github_output.write_text("", encoding="utf-8")
+    env = {
+        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+        "HOME": str(tmp_path),
+        "GITHUB_OUTPUT": str(github_output),
+    }
+    env.update(env_extra)
+    result = subprocess.run(
+        ["/bin/bash", str(script)],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    outputs: dict[str, str] = {}
+    for line in github_output.read_text(encoding="utf-8").splitlines():
+        if "=" in line:
+            key, value = line.split("=", 1)
+            outputs[key] = value
+    return result, outputs
+
+
+def test_tap_publish_not_gated_on_source_changed(release: str):
+    """Tap repair must not depend on the in-repo formula having changed."""
+    formula = job_block(release, "formula")
+    source_pr = step_block(formula, "Open formula refresh PR")
+    assert "steps.refresh.outputs.changed == 'true'" in source_pr
+    for name in TAP_STEPS:
+        assert "steps.refresh.outputs.changed" not in step_block(formula, name), name
+    assert formula.count("steps.refresh.outputs.changed") == 1
+
+
+def test_tap_publish_guard_blocks_dispatch_and_prereleases(release: str):
+    formula = job_block(release, "formula")
+    guard = step_block(formula, TAP_GUARD_STEP)
+    assert "github.event_name" in guard
+    assert "github.event.release.prerelease" in guard
+    assert "needs.verify.outputs.version" in guard
+    assert r"^[0-9]+\.[0-9]+\.[0-9]+$" in guard
+    for name in TAP_STEPS[1:]:
+        assert "steps.tap-guard.outputs.publish == 'true'" in step_block(
+            formula, name
+        ), name
+
+
+@pytest.mark.parametrize(
+    ("event_name", "prerelease", "version", "expected"),
+    [
+        ("workflow_dispatch", "false", "0.8.0", "false"),
+        # On dispatch github.event.release is null, so the expression can
+        # render as an empty string rather than the literal "false".
+        ("workflow_dispatch", "", "0.8.0", "false"),
+        ("release", "true", "0.8.0", "false"),
+        ("release", "false", "0.7.0rc1", "false"),
+        ("release", "false", "0.8.0", "true"),
+    ],
+)
+def test_tap_guard_shell_only_allows_final_release_versions(
+    release: str,
+    tmp_path: Path,
+    event_name: str,
+    prerelease: str,
+    version: str,
+    expected: str,
+):
+    guard = step_block(job_block(release, "formula"), TAP_GUARD_STEP)
+    result, outputs = run_step_shell(
+        guard,
+        tmp_path,
+        {
+            "EVENT_NAME": event_name,
+            "PRERELEASE": prerelease,
+            "VERSION": version,
+        },
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert outputs.get("publish") == expected
+    if expected == "false":
+        assert "::notice::Skipping Homebrew tap publish" in result.stdout
+
+
+def test_tap_publish_uses_scoped_app_or_pat_credentials(release: str):
+    formula = job_block(release, "formula")
+    app_token = step_block(formula, TAP_APP_TOKEN_STEP)
+    assert re.search(
+        r"actions/create-github-app-token@[0-9a-f]{40}\s+# v3\.5\.0", app_token
+    )
+    assert "owner: brent-holden" in app_token
+    assert "repositories: homebrew-gramps-web-mcp" in app_token
+    assert "secrets.HOMEBREW_TAP_APP_ID" in app_token
+    assert "secrets.HOMEBREW_TAP_APP_PRIVATE_KEY" in app_token
+
+    auth = step_block(formula, TAP_AUTH_STEP)
+    for secret in (
+        "HOMEBREW_TAP_APP_ID",
+        "HOMEBREW_TAP_APP_PRIVATE_KEY",
+        "HOMEBREW_TAP_TOKEN",
+    ):
+        assert f"secrets.{secret}" in auth
+
+    checkout = step_block(formula, TAP_CHECKOUT_STEP)
+    assert (
+        "token: ${{ steps.app-token.outputs.token || secrets.HOMEBREW_TAP_TOKEN }}"
+        in checkout
+    )
+    for name in TAP_STEPS:
+        assert "secrets.GITHUB_TOKEN" not in step_block(formula, name), name
+    # The source-repo PR is the only formula-job step allowed to use it.
+    assert "secrets.GITHUB_TOKEN" in step_block(formula, "Open formula refresh PR")
+
+
+def test_app_token_failure_does_not_fall_through_to_pat(release: str):
+    formula = job_block(release, "formula")
+    for name in (TAP_CHECKOUT_STEP, TAP_PUBLISH_STEP):
+        step = step_block(formula, name)
+        assert "steps.app-token.outcome == 'success'" in step
+        assert "(steps.tap-auth.outputs.method == 'pat'" in step
+        assert (
+            "(steps.tap-auth.outputs.method == 'app' "
+            "|| steps.tap-auth.outputs.method == 'pat')"
+        ) in step
+    assert "steps.tap-checkout.outcome == 'success'" in step_block(
+        formula, TAP_PUBLISH_STEP
+    )
+
+
+def test_tap_publish_independent_of_source_pr_outcome(release: str):
+    formula = job_block(release, "formula")
+    assert "id: verify-formula" in formula
+    assert "id: test-formula" in formula
+    for name in TAP_STEPS:
+        assert "!cancelled()" in step_block(formula, name), name
+    for name in (TAP_AUTH_STEP, TAP_CHECKOUT_STEP, TAP_PUBLISH_STEP):
+        step = step_block(formula, name)
+        assert "steps.refresh.outcome == 'success'" in step, name
+        assert "steps.verify-formula.outcome == 'success'" in step, name
+        assert "steps.test-formula.outcome == 'success'" in step, name
+    # The auth step must not depend on its own output (circular condition).
+    assert "steps.tap-auth.outputs.method" not in step_block(formula, TAP_AUTH_STEP)
+    # The source PR keeps its implicit success() gate; tap steps do not inherit
+    # that dependency because they declare !cancelled() explicitly.
+    assert "!cancelled()" not in step_block(formula, "Open formula refresh PR")
+
+
+def test_missing_credentials_warn_even_when_source_unchanged(
+    release: str, tmp_path: Path
+):
+    formula = job_block(release, "formula")
+    auth = step_block(formula, TAP_AUTH_STEP)
+    assert "steps.refresh.outputs.changed" not in auth
+    assert "::warning::" in auth
+    assert "method=none" in auth
+
+    empty = {
+        "HOMEBREW_TAP_APP_ID": "",
+        "HOMEBREW_TAP_APP_PRIVATE_KEY": "",
+        "HOMEBREW_TAP_TOKEN": "",
+    }
+    result, outputs = run_step_shell(auth, tmp_path, empty)
+    assert result.returncode == 0, result.stderr
+    assert outputs.get("method") == "none"
+    assert "::warning::" in result.stdout
+    assert "Homebrew tap credentials are not configured" in result.stdout
+
+    pat_only = dict(empty, HOMEBREW_TAP_TOKEN="token")
+    result, outputs = run_step_shell(auth, tmp_path, pat_only)
+    assert result.returncode == 0, result.stderr
+    assert outputs.get("method") == "pat"
+
+    partial_app = dict(empty, HOMEBREW_TAP_APP_ID="123")
+    result, outputs = run_step_shell(auth, tmp_path, partial_app)
+    assert result.returncode == 0, result.stderr
+    assert outputs.get("method") == "none"
+    assert "Only one of HOMEBREW_TAP_APP_ID" in result.stdout
+
+    app = dict(
+        empty,
+        HOMEBREW_TAP_APP_ID="123",
+        HOMEBREW_TAP_APP_PRIVATE_KEY="private-key",
+    )
+    result, outputs = run_step_shell(auth, tmp_path, app)
+    assert result.returncode == 0, result.stderr
+    assert outputs.get("method") == "app"

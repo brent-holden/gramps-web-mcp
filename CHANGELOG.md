@@ -14,6 +14,13 @@ All notable changes to this project are documented here. The format follows
   scheduled/manual benchmark workflow gated by
   `scripts/check-performance-budgets.py` (latency/throughput/RSS enforced only
   when `strict_latency` is true).
+- Guarded Homebrew tap publication: the release `formula` job now publishes
+  the verified formula to `brent-holden/homebrew-gramps-web-mcp` on published,
+  non-prerelease releases when tap credentials are configured. It supports a
+  runtime-minted GitHub App installation token or a fine-grained PAT, warns
+  and leaves the tap untouched when credentials are absent, and repairs a
+  stale tap on re-runs. `workflow_dispatch` and prerelease versions never
+  publish to the tap.
 
 ### Changed
 

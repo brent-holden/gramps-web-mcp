@@ -426,6 +426,7 @@ jobs:
         run: python scripts/refresh-formula.py --version "$VERSION"
       - uses: Homebrew/actions/setup-homebrew@adc387859055a3361ce97cd8b835d79563269a3f # main
       - name: Verify formula URL and SHA with Homebrew
+        id: verify-formula
         run: |
           set -euo pipefail
           brew tap brent-holden/gramps-web-mcp "$GITHUB_WORKSPACE"
@@ -436,6 +437,7 @@ jobs:
           cp Formula/gramps-web-mcp.rb "$tap_dir/Formula/gramps-web-mcp.rb"
           brew fetch --formula brent-holden/gramps-web-mcp/gramps-web-mcp
       - name: Build and test the refreshed formula
+        id: test-formula
         run: |
           set -euo pipefail
           brew install --build-from-source brent-holden/gramps-web-mcp/gramps-web-mcp
@@ -465,3 +467,94 @@ jobs:
           else
             echo "A formula refresh PR is already open for ${branch}."
           fi
+      - name: Guard tap publication to final release events
+        id: tap-guard
+        if: ${{ !cancelled() }}
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PRERELEASE: ${{ github.event.release.prerelease }}
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          set -euo pipefail
+          publish=false
+          if [[ "$EVENT_NAME" == "release" \
+            && "$PRERELEASE" == "false" \
+            && "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            publish=true
+          else
+            printf '::notice::Skipping Homebrew tap publish (event=%s, prerelease=%s, version=%s).\n' \
+              "$EVENT_NAME" "$PRERELEASE" "$VERSION"
+          fi
+          printf 'publish=%s\n' "$publish" >> "$GITHUB_OUTPUT"
+      - name: Resolve Homebrew tap credentials
+        id: tap-auth
+        if: ${{ !cancelled()
+          && steps.refresh.outcome == 'success'
+          && steps.verify-formula.outcome == 'success'
+          && steps.test-formula.outcome == 'success'
+          && steps.tap-guard.outputs.publish == 'true' }}
+        env:
+          HOMEBREW_TAP_APP_ID: ${{ secrets.HOMEBREW_TAP_APP_ID }}
+          HOMEBREW_TAP_APP_PRIVATE_KEY: ${{ secrets.HOMEBREW_TAP_APP_PRIVATE_KEY }}
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: |
+          set -euo pipefail
+          app_id="${HOMEBREW_TAP_APP_ID:-}"
+          app_key="${HOMEBREW_TAP_APP_PRIVATE_KEY:-}"
+          pat="${HOMEBREW_TAP_TOKEN:-}"
+          method=none
+          if [[ -n "$app_id" && -n "$app_key" ]]; then
+            method=app
+          elif [[ -n "$app_id" || -n "$app_key" ]]; then
+            echo "::warning::Only one of HOMEBREW_TAP_APP_ID/HOMEBREW_TAP_APP_PRIVATE_KEY is configured; falling back to HOMEBREW_TAP_TOKEN if available."
+            if [[ -n "$pat" ]]; then
+              method=pat
+            fi
+          elif [[ -n "$pat" ]]; then
+            method=pat
+          fi
+          if [[ "$method" == "none" ]]; then
+            echo "::warning::Homebrew tap credentials are not configured; the tap was not updated. Set HOMEBREW_TAP_APP_ID and HOMEBREW_TAP_APP_PRIVATE_KEY (GitHub App) or HOMEBREW_TAP_TOKEN (fine-grained PAT). See RELEASING.md section 11."
+          fi
+          printf 'method=%s\n' "$method" >> "$GITHUB_OUTPUT"
+      - name: Mint Homebrew tap App token
+        id: app-token
+        if: ${{ !cancelled()
+          && steps.tap-guard.outputs.publish == 'true'
+          && steps.tap-auth.outputs.method == 'app' }}
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          app-id: ${{ secrets.HOMEBREW_TAP_APP_ID }}
+          private-key: ${{ secrets.HOMEBREW_TAP_APP_PRIVATE_KEY }}
+          owner: brent-holden
+          repositories: homebrew-gramps-web-mcp
+      - name: Check out Homebrew tap
+        id: tap-checkout
+        if: ${{ !cancelled()
+          && steps.refresh.outcome == 'success'
+          && steps.verify-formula.outcome == 'success'
+          && steps.test-formula.outcome == 'success'
+          && steps.tap-guard.outputs.publish == 'true'
+          && (steps.tap-auth.outputs.method == 'app' || steps.tap-auth.outputs.method == 'pat')
+          && (steps.tap-auth.outputs.method == 'pat' || steps.app-token.outcome == 'success') }}
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: brent-holden/homebrew-gramps-web-mcp
+          path: tap
+          token: ${{ steps.app-token.outputs.token || secrets.HOMEBREW_TAP_TOKEN }}
+      - name: Publish formula to Homebrew tap
+        if: ${{ !cancelled()
+          && steps.refresh.outcome == 'success'
+          && steps.verify-formula.outcome == 'success'
+          && steps.test-formula.outcome == 'success'
+          && steps.tap-guard.outputs.publish == 'true'
+          && (steps.tap-auth.outputs.method == 'app' || steps.tap-auth.outputs.method == 'pat')
+          && (steps.tap-auth.outputs.method == 'pat' || steps.app-token.outcome == 'success')
+          && steps.tap-checkout.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          ./scripts/publish-homebrew-tap.sh \
+            --tap-dir "$GITHUB_WORKSPACE/tap" \
+            --formula "$GITHUB_WORKSPACE/Formula/gramps-web-mcp.rb" \
+            --version "$VERSION"
+          rm -rf "$GITHUB_WORKSPACE/tap"
