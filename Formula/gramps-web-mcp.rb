@@ -3,8 +3,8 @@ class GrampsWebMcp < Formula
 
   desc "Model Context Protocol server for Gramps Web"
   homepage "https://github.com/brent-holden/gramps-web-mcp"
-  url "https://files.pythonhosted.org/packages/5e/d5/3bd99c5c9a66bbcb0733a889886c4445a571b779878dd37525ad838d9639/gramps_web_mcp-0.8.0.tar.gz"
-  version "0.8.0"
+  url "https://github.com/brent-holden/gramps-web-mcp/archive/refs/tags/v0.9.0.tar.gz"
+  version "0.9.0"
   # The release workflow replaces this source URL/SHA with the verified PyPI
   # sdist via scripts/refresh-formula.py after publishing.
   sha256 "a1d89075c53c509f9be35c1f5c3c8ddcdca78283d11a6fdb322dc9e91f1e529a"

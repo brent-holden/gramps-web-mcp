@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-27
+
 ### Added
 
 - Operational-maturity CI activation: weekly Dependabot updates for the `uv`
@@ -27,6 +29,71 @@ All notable changes to this project are documented here. The format follows
 - Development-only pytest requirement is now `>=9.0.3,<10` with a minimal
   `uv.lock` refresh, clearing PYSEC-2026-1845 / CVE-2025-71176 without a
   scanner ignore. Runtime dependencies are unchanged.
+
+### Distribution
+
+- PyPI: `gramps-web-mcp 0.9.0` published through the repository's OIDC
+  trusted-publishing workflow; no manual registry uploads.
+- GHCR: one `linux/amd64` + `linux/arm64` manifest list tagged `latest`,
+  `v0.9.0`, and `0.9.0`, with per-architecture health verification.
+- Claude Desktop `.mcpb` bundle with `MCPB-SIGNING.txt` recording the signing
+  outcome.
+- Homebrew formula refreshed from the verified PyPI sdist and published to
+  `brent-holden/homebrew-gramps-web-mcp`; a source refresh PR updates the
+  in-repository formula after the release.
+- Nix flake and Nomad image pins refreshed for `0.9.0`.
+
+### Compatibility
+
+- Python 3.11 or newer. Release preparation, generated tool docs, and the
+  authoritative docs check run on Python 3.12.
+- Gramps Web API 3.27 or newer.
+- Read-only by default. Write tools require `GRAMPS_MCP_ENABLE_WRITES=true`;
+  administrative tools also require `GRAMPS_MCP_ENABLE_ADMIN=true`.
+- Runtime dependencies are unchanged from 0.8.0; the only dependency change is
+  the development-only pytest requirement.
+- Per-user credential storage is optional at runtime. When it is enabled, back
+  up the credential key before upgrading: key loss is unrecoverable by design,
+  and key rotation is only the explicit `gramps-mcp-credentials rotate`
+  operation, never a release side effect.
+
+### Verification
+
+- Release preparation regenerates the runtime tool manifest/reference docs,
+  tool-surface fixtures, and terminal demos on Python 3.12 and verifies them
+  with `python -m gramps_mcp.tool_docs --check` and
+  `python scripts/record-demos.py --check`. The read/write tool surface is
+  unchanged from 0.8.0.
+- Local pre-merge gates: ruff, mypy, strict GEDCOM corpus check, fuzz smoke,
+  security/protocol suites, full pytest, strict docs build/link/secret scan,
+  packaging/version checks, wheel/sdist build with `twine check`, MCPB
+  validate/build/info, Docker and multi-arch builds, Nix verification, and
+  Nomad fmt/validate.
+- CI gates: `tests` and `packaging` on the release branch and the `main`
+  release merge commit, `evals` on `main`, and the manual `integration`
+  workflow on `main` at the release commit before tagging.
+- Release workflow: `verify`/`test` gate all publishing, followed by the
+  `pypi-smoke`, `ghcr-smoke`, `mcpb-smoke`, and `formula` jobs. The formula job
+  refreshes from the verified PyPI sdist and runs Homebrew fetch/build/test.
+- This is the first release event to exercise the App-token Homebrew tap
+  publish path. After the formula refresh PR merges, the tap formula and the
+  source `Formula/gramps-web-mcp.rb` blob are compared for equality.
+- The MCPB signing outcome is recorded authoritatively in `MCPB-SIGNING.txt`
+  and the release job summary.
+
+### Known limitations
+
+- Public deployment remains gated on an independent human security review.
+  Windows `per-user` mode remains blocked until Windows CI validates the
+  owner/DACL checks for the credential key and store. Live IdP integration,
+  FamilySearch API access, licensed corpora, beta recruitment, and hosted CI
+  activation remain external steps.
+- MCPB output is expected to be unsigned because no signing secrets are
+  configured. The unsigned fallback is explicitly accepted for 0.9.0;
+  `MCPB-SIGNING.txt` and the release job summary are the authoritative
+  post-run record.
+- The Homebrew formula refresh PR may remain open briefly after the release;
+  the in-repository source formula updates when it merges.
 
 ## [0.8.0] - 2026-12-26
 
@@ -238,7 +305,8 @@ jumps directly to 0.6.0.
 - MCPB signature verification depends on the host OS trusting the signing
   chain. The presence of the signature block is the release gate, not OS trust.
 
-[Unreleased]: https://github.com/brent-holden/gramps-web-mcp/compare/v0.8.0...HEAD
+[Unreleased]: https://github.com/brent-holden/gramps-web-mcp/compare/v0.9.0...HEAD
+[0.9.0]: https://github.com/brent-holden/gramps-web-mcp/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/brent-holden/gramps-web-mcp/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/brent-holden/gramps-web-mcp/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/brent-holden/gramps-web-mcp/compare/v0.4.0...v0.6.0
