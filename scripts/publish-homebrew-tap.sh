@@ -77,11 +77,22 @@ if [[ "$FORMULA" != /* ]]; then
 fi
 
 formula_version() {
-  local line
+  local line url
   while IFS= read -r line; do
     if [[ "$line" =~ ^[[:space:]]*version[[:space:]]+\"([^\"]+)\" ]]; then
       printf '%s\n' "${BASH_REMATCH[1]}"
       return 0
+    fi
+    if [[ "$line" =~ ^[[:space:]]*url[[:space:]]+\"([^\"]+)\" ]]; then
+      url="${BASH_REMATCH[1]}"
+      if [[ "$url" =~ gramps_web_mcp-([^/]+)\.tar\.gz ]]; then
+        printf '%s\n' "${BASH_REMATCH[1]}"
+        return 0
+      fi
+      if [[ "$url" =~ /v([^/]+)\.tar\.gz ]]; then
+        printf '%s\n' "${BASH_REMATCH[1]}"
+        return 0
+      fi
     fi
   done < "$1"
 }
@@ -91,7 +102,7 @@ formula_version() {
 # being published under a final --version on the manual backfill path.
 source_version="$(formula_version "$FORMULA")"
 if [[ -z "$source_version" ]]; then
-  printf 'source formula has no version field: %s\n' "$FORMULA" >&2
+  printf 'source formula has no version field or recognizable version in url: %s\n' "$FORMULA" >&2
   exit 2
 fi
 if [[ "$source_version" != "$VERSION" ]]; then

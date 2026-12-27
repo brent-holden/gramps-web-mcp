@@ -14,9 +14,10 @@ Update the version consistently in:
 - `pyproject.toml`;
 - `src/gramps_mcp/__init__.py`;
 - `mcpb/manifest.json`;
-- `Formula/gramps-web-mcp.rb` (`version`; the URL moves to the new GitHub tag
-  and a valid non-zero `sha256` is preserved until the post-publish PyPI
-  refresh; regenerate resources if dependencies changed);
+- `Formula/gramps-web-mcp.rb` (the URL moves to the new GitHub tag and a valid
+  non-zero `sha256` is preserved until the post-publish PyPI refresh; the
+  formula has no explicit `version` field because Homebrew derives it from the
+  URL; regenerate resources if dependencies changed);
 - `deploy/nomad/gramps-mcp.nomad.hcl` and
   `deploy/nomad/gramps-mcp.vars.hcl.example` (the GHCR image tag).
 

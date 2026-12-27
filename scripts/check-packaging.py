@@ -43,6 +43,9 @@ def read_text(path: Path) -> str:
 def formula_source_errors(formula: str, version: str) -> list[str]:
     """Check the formula version, source URL, and SHA.
 
+    The version is normally derived from the URL, so an explicit ``version``
+    field is optional. If present, it must match the release version.
+
     The pre-release formula may point at the GitHub tag tarball (which keeps
     ``brew audit`` happy before PyPI exists). After publishing,
     ``refresh-formula.py`` replaces it with the PyPI sdist URL, either the
@@ -52,10 +55,10 @@ def formula_source_errors(formula: str, version: str) -> list[str]:
 
     errors: list[str] = []
     formula_version = re.search(r'^\s*version\s+"([^"]+)"', formula, re.MULTILINE)
-    if formula_version is None or formula_version.group(1) != version:
-        found = formula_version.group(1) if formula_version else None
+    if formula_version is not None and formula_version.group(1) != version:
         errors.append(
-            f"Formula/gramps-web-mcp.rb version must be {version!r}, got {found!r}"
+            f"Formula/gramps-web-mcp.rb version must be {version!r}, "
+            f"got {formula_version.group(1)!r}"
         )
 
     url_match = re.search(r'^\s*url\s+"([^"]+)"', formula, re.MULTILINE)

@@ -12,11 +12,12 @@ SCRIPT = ROOT / "scripts" / "publish-homebrew-tap.sh"
 FORMULA_REL = "Formula/gramps-web-mcp.rb"
 
 
-def formula_text(version: str) -> str:
+def formula_text(version: str, *, include_version: bool = True) -> str:
+    version_line = f'  version "{version}"\n' if include_version else ""
     return (
         "class GrampsWebMcp < Formula\n"
         f'  url "https://example.invalid/gramps_web_mcp-{version}.tar.gz"\n'
-        f'  version "{version}"\n'
+        f"{version_line}"
         f'  sha256 "{"a" * 64}"\n'
         "end\n"
     )
@@ -191,6 +192,24 @@ def test_repairs_stale_tap_even_when_source_formula_is_already_current(
     assert sandbox.source.read_text(encoding="utf-8") == source_before
 
 
+def test_version_is_derived_from_url_when_version_line_is_absent(
+    sandbox: TapSandbox,
+) -> None:
+    sandbox.seed_tap(
+        "0.7.0", content=formula_text("0.7.0", include_version=False)
+    )
+    sandbox.source.write_text(
+        formula_text("0.8.0", include_version=False), encoding="utf-8"
+    )
+
+    result = sandbox.run_publish(*sandbox.publish_args("0.8.0"))
+
+    assert result.returncode == 0, result.stderr
+    assert "Published Homebrew formula for 0.8.0" in result.stdout
+    assert sandbox.tap_formula() == sandbox.source.read_text(encoding="utf-8")
+    assert 'version "' not in sandbox.origin_formula()
+
+
 def test_equal_version_and_content_is_noop(sandbox: TapSandbox) -> None:
     sandbox.seed_tap("0.8.0")
     before = sandbox.origin_head()
@@ -260,10 +279,10 @@ def test_rejects_prerelease_version(sandbox: TapSandbox) -> None:
     [
         (
             "class GrampsWebMcp < Formula\n"
-            '  url "https://example.invalid/gramps_web_mcp-0.9.0.tar.gz"\n'
+            '  url "https://example.invalid/gramps_web_mcp-0.8.0.tar.gz"\n'
             f'  sha256 "{"b" * 64}"\n'
             "end\n",
-            "source formula has no version field",
+            "source formula version 0.8.0 does not match",
         ),
         (formula_text("0.7.0"), "source formula version 0.7.0 does not match"),
         (

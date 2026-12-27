@@ -2,13 +2,14 @@
 """Bump the release version consistently across distribution files.
 
 Updates ``pyproject.toml``, ``src/gramps_mcp/__init__.py``,
-``mcpb/manifest.json``, the Homebrew formula version, and the Nomad GHCR
-image tags. A real version change is detected from the canonical version in
+``mcpb/manifest.json``, the Homebrew formula URL, and the Nomad GHCR image
+tags. A real version change is detected from the canonical version in
 ``pyproject.toml`` and moves the formula URL to the new GitHub tag, even if a
 pre-bumped formula already references the new version's PyPI sdist. A valid
 non-zero SHA is preserved until ``scripts/refresh-formula.py`` replaces the
-URL/SHA with the verified PyPI sdist after publishing. Re-running the same
-version leaves an already-current formula untouched.
+URL/SHA with the verified PyPI sdist after publishing. The formula's redundant
+``version`` field is removed because Homebrew derives it from the URL. Re-running
+the same version keeps the accepted URL form and removes any version line.
 
 Usage:
 
@@ -67,6 +68,13 @@ def replace_one(
     if count != 1:
         raise SystemExit(f"ERROR: could not find {label}")
     return updated, updated != text
+
+
+def remove_field(text: str, field: str) -> tuple[str, bool]:
+    """Remove one optional top-level formula field line."""
+    pattern = rf'^[ \t]*{field}[ \t]+"[^"]+"[ \t]*(?:\n|$)'
+    updated, count = re.subn(pattern, "", text, count=1, flags=re.MULTILINE)
+    return updated, count == 1
 
 
 def bump_file(
@@ -154,12 +162,7 @@ def main() -> int:
 
     formula_path = root / "Formula/gramps-web-mcp.rb"
     formula = formula_path.read_text(encoding="utf-8")
-    formula, version_changed = replace_one(
-        formula,
-        r'^(\s*version\s+")[^"]+(")',
-        rf'\g<1>{version}\g<2>',
-        label="formula version",
-    )
+    formula, version_removed = remove_field(formula, "version")
     target_github_url = GITHUB_TAG_URL.format(version=version)
     target_pypi_sdist = f"gramps_web_mcp-{version}.tar.gz"
     url_match = re.search(r'^\s*url\s+"([^"]+)"', formula, re.MULTILINE)
@@ -170,8 +173,8 @@ def main() -> int:
         # version's PyPI sdist.
         url_is_current = current_url == target_github_url
     else:
-        # A same-version rerun leaves an already-current formula untouched,
-        # whether it points at the GitHub tag or the refreshed PyPI sdist.
+        # A same-version rerun keeps either accepted URL form: the GitHub
+        # tag or the refreshed PyPI sdist.
         url_is_current = current_url is not None and (
             current_url == target_github_url or target_pypi_sdist in current_url
         )
@@ -194,10 +197,10 @@ def main() -> int:
             rf'\g<1>{PLACEHOLDER_SHA}\g<2>',
             label="formula sha256",
         )
-    if (version_changed or url_changed or sha_changed) and not args.dry_run:
+    if (version_removed or url_changed or sha_changed) and not args.dry_run:
         formula_path.write_text(formula, encoding="utf-8")
     record(
-        formula_path, version_changed or url_changed or sha_changed
+        formula_path, version_removed or url_changed or sha_changed
     )
 
     for relative in (

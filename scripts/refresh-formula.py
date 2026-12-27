@@ -4,7 +4,9 @@
 The formula SHA must be the SHA-256 of the sdist that PyPI actually serves,
 which is not necessarily the SHA of a local ``python -m build`` artifact.
 This script downloads the published sdist, verifies its checksum against the
-PyPI metadata, and updates the formula URL/SHA. It uses only the standard
+PyPI metadata, and updates the formula URL/SHA. It also removes the redundant
+``version`` field: Homebrew derives the version from the sdist URL, and
+``brew audit`` rejects an explicit duplicate. It uses only the standard
 library.
 
 Typical release use:
@@ -154,6 +156,13 @@ def field_value(text: str, field: str) -> str | None:
     return match.group(1) if match else None
 
 
+def remove_field(text: str, field: str) -> tuple[str, bool]:
+    """Remove one optional top-level formula field line."""
+    pattern = rf'^[ \t]*{field}[ \t]+"[^"]+"[ \t]*(?:\n|$)'
+    updated, count = re.subn(pattern, "", text, count=1, flags=re.MULTILINE)
+    return updated, count == 1
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -221,8 +230,11 @@ def main() -> int:
 
     if args.check:
         problems = []
+        if field_value(text, "version") is not None:
+            problems.append(
+                "version field is redundant with the version in url; remove it"
+            )
         for field, expected in (
-            ("version", version),
             ("url", url),
             ("sha256", actual_sha),
         ):
@@ -238,10 +250,8 @@ def main() -> int:
         log(f"Formula already matches gramps-web-mcp {version} on PyPI.")
         return 0
 
-    updated = text
-    changed = False
+    updated, changed = remove_field(text, "version")
     for field, value in (
-        ("version", version),
         ("url", url),
         ("sha256", actual_sha),
     ):
